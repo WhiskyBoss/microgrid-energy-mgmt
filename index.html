@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>微電網能源管理 Microgrid Energy Management</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;background:#07131c;color:#e6f2f7}
+header{padding:22px 18px 8px;max-width:1120px;margin:auto}h1{margin:0;font-size:clamp(24px,5vw,40px)}h1 span{color:#ffd166;font-size:.55em;display:block;letter-spacing:.08em}
+.sub{color:#9fc3d4;line-height:1.6}main{max-width:1120px;margin:auto;padding:12px 16px 30px;display:grid;gap:16px}
+.card{background:#0d2231;border:1px solid #1d4258;border-radius:16px;padding:16px;box-shadow:0 8px 28px rgba(0,0,0,.35)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+label{font-size:13px;color:#9fc3d4;display:grid;gap:5px}input,select{background:#07131c;color:#fff;border:1px solid #2a5a76;border-radius:9px;padding:9px;width:100%}
+button{background:#ffd166;color:#17202a;border:0;border-radius:10px;padding:11px 16px;font-weight:800;cursor:pointer}button.alt{background:#17394e;color:#d9f2ff;border:1px solid #2a5a76}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.stat{background:#07131c;border-radius:12px;padding:12px}.stat b{font-size:22px;color:#ffd166;display:block}.stat small{color:#9fc3d4}
+canvas{width:100%;height:300px;display:block;background:#051019;border-radius:12px}table{width:100%;border-collapse:collapse;font-size:12px;min-width:640px}
+th,td{padding:6px;border-bottom:1px solid #1d4258;text-align:right}th{color:#9fc3d4}.scroll{overflow:auto}
+.legend{font-size:12px;color:#9fc3d4}.note{font-size:13px;color:#b9d6e2;line-height:1.7}footer{max-width:1120px;margin:auto;padding:0 18px 34px;color:#7fa3b5;font-size:12px;line-height:1.7}
+.badge{display:inline-block;background:#17394e;border:1px solid #ffd166;color:#ffd166;border-radius:999px;padding:2px 10px;font-size:12px}
+</style></head><body>
+<header><h1>微電網能源管理<span>MICROGRID ENERGY MANAGEMENT</span></h1>
+<p class="sub">光電＋儲能＋柴油機＋市電的微電網，以<b>動態規劃（Dynamic Programming）</b>做日前 24 小時最佳調度：儲能 SOC 離散化為狀態、充放電與柴油出力為決策、市電補足功率平衡，並可切換<b>孤島模式</b>模擬市電中斷時的卸載與棄光。負載／光電曲線與電價為<b>教學示意範例</b>，非真實場域資料。</p></header>
+<main>
+<section class="card"><h2>⚙️ 系統參數</h2><div class="grid">
+<label>光電容量 PV (kWp)<input id="pvCap" type="number" value="120" min="0" max="500" step="5"></label>
+<label>負載峰值 (kW)<input id="loadPeak" type="number" value="150" min="20" max="500" step="5"></label>
+<label>儲能容量 (kWh)<input id="batCap" type="number" value="200" min="20" max="1000" step="10"></label>
+<label>儲能功率 (kW)<input id="batPow" type="number" value="60" min="5" max="300" step="5"></label>
+<label>柴油機容量 (kW)<input id="dieselCap" type="number" value="80" min="0" max="300" step="5"></label>
+<label>柴油成本 (元/kWh)<input id="dieselCost" type="number" value="9" min="1" max="30" step="0.5"></label>
+<label>市電聯絡線上限 (kW)<input id="gridCap" type="number" value="120" min="0" max="400" step="5"></label>
+<label>初始 SOC (%)<input id="soc0" type="number" value="50" min="10" max="90" step="5"></label>
+<label>天氣情境<select id="weather"><option value="sunny">晴天</option><option value="cloudy">多雲</option><option value="rainy">陰雨</option></select></label>
+<label>SOC 離散格數<select id="socSteps"><option>11</option><option selected>21</option><option>41</option></select></label>
+</div><p class="row" style="margin-top:14px"><button id="runBtn">▶ 執行日前最佳調度 (DP)</button>
+<button id="islandBtn" class="alt">🏝️ 孤島切換模擬（市電中斷）</button>
+<span class="badge" id="modeBadge">併網模式</span></p></section>
+
+<section class="card"><h2>📊 調度結果</h2><div class="stats">
+<div class="stat"><small>總成本（元/日）</small><b id="sCost">—</b></div>
+<div class="stat"><small>市電購電 (kWh)</small><b id="sGrid">—</b></div>
+<div class="stat"><small>餘電售出 (kWh)</small><b id="sExport">—</b></div>
+<div class="stat"><small>柴油發電 (kWh)</small><b id="sDiesel">—</b></div>
+<div class="stat"><small>光電自用率</small><b id="sSelf">—</b></div>
+<div class="stat"><small>未供電量 (kWh)</small><b id="sUnserved">—</b></div>
+</div><p class="legend">圖例：<span style="color:#ffd166">■ 光電</span> <span style="color:#ff7b7b">■ 負載</span> <span style="color:#4cc9f0">■ 市電(+購/−售)</span> <span style="color:#f4845f">■ 柴油</span> <span style="color:#80ed99">■ 儲能(+放/−充)</span> <span style="color:#c77dff">— SOC%</span></p>
+<canvas id="chart" width="1000" height="300"></canvas>
+<p class="note" id="insight"></p></section>
+
+<section class="card"><h2>🧮 演算法說明（教學模型）</h2><p class="note">
+狀態：每小時 SOC 離散為 N 格（10%–90%）；決策：下一時刻 SOC 格點（儲能功率由 SOC 差與效率反解、受功率上限約束，無吸附誤差）× 柴油出力 ∈ {0, 40%, 70%, 100%} 容量（柴油有最小穩定出力）。
+功率平衡約束：P<sub>PV</sub>+P<sub>柴油</sub>+P<sub>放電</sub>+P<sub>市電</sub> = P<sub>負載</sub>+P<sub>充電</sub>+P<sub>售電</sub>，市電由平衡式反解並受聯絡線容量限制，超出則該決策不可行（成本 ∞）。
+階段成本 = 柴油燃料（二次曲線近似）+ 分時電價購電 − 餘電躉售（2 元/kWh 示意）+ 儲能循環損耗（0.5 元/kWh 吞吐）。
+充電效率 92%、放電效率 92%（示意）；粗格點為細格點子集，加密離散化時最佳成本單調不增；計算量以 O(T·N²·D) 成長。
+終端要求 SOC 回到初始值附近（±1 格），避免「借明天的電」作弊。孤島模式下市電=0，供不應求時依序啟柴油、放儲能，仍不足則卸載（未供電以高額罰金計入並顯示）；供過於求則充電、再棄光。</p>
+<div class="scroll"><table id="planTable"><thead><tr><th>時</th><th>光電</th><th>負載</th><th>儲能</th><th>柴油</th><th>市電</th><th>SOC%</th><th>電價</th><th>成本</th></tr></thead><tbody></tbody></table></div></section>
+</main>
+<footer>免責聲明：本網站為非營利教育用途之教學模型／示意模擬，曲線、電價與成本皆為範例數值，不構成能源投資、工程設計或調度操作建議。實際微電網設計須由合格電機技師依現場量測與法規評估。</footer>
+<script>
+"use strict";
+var $=function(id){return document.getElementById(id)};
+function clamp(v,a,b){return Math.max(a,Math.min(b,v))}
+/* ---- profiles (示意範例) ---- */
+function pvProfile(cap,weather){
+  var f=weather==="sunny"?1:weather==="cloudy"?0.55:0.22, out=[];
+  for(var t=0;t<24;t++){var x=(t+0.5-6)/12;var v=(x>0&&x<1)?Math.pow(Math.sin(Math.PI*x),1.4):0;
+    var cloud=weather==="cloudy"?(0.75+0.25*Math.sin(t*2.7)):1;
+    out.push(+(cap*f*v*cloud).toFixed(3));}
+  return out;
+}
+function loadProfile(peak){
+  var shape=[.42,.38,.35,.34,.35,.42,.55,.68,.74,.78,.82,.85,.83,.84,.86,.88,.90,.96,1,.97,.90,.78,.62,.50];
+  return shape.map(function(s){return +(peak*s).toFixed(3)});
+}
+function gridPrice(t){ // 分時電價示意 元/kWh
+  if(t>=17&&t<22)return 6.5; if(t>=9&&t<17)return 4.2; if(t>=6&&t<9)return 3.2; return 1.8;
+}
+var EXPORT_PRICE=2.0, ETA_C=0.92, ETA_D=0.92, DEG_COST=0.5, UNSERVED_PENALTY=200;
+function socNext(soc,pb,batCap){ // pb>0 放電, pb<0 充電 (kW, 1h)
+  if(pb>0)return soc-pb/(ETA_D*batCap);
+  return soc-pb*ETA_C/batCap;
+}
+function dieselFuelCost(pd,cap,unit){ if(pd<=0)return 0; return unit*pd*(0.75+0.25*(cap>0?pd/cap:0)); }
+/* ---- DP day-ahead scheduling ---- */
+function scheduleDP(p){
+  var T=24, N=p.socSteps||21, socMin=0.10, socMax=0.90;
+  var socs=[]; for(var i=0;i<N;i++)socs.push(socMin+(socMax-socMin)*i/(N-1));
+  function snap(s){var bi=0,bd=1e9;for(var i=0;i<N;i++){var d=Math.abs(socs[i]-s);if(d<bd){bd=d;bi=i}}return bi}
+  var pv=pvProfile(p.pvCap,p.weather), load=loadProfile(p.loadPeak);
+  var dieActs=p.dieselCap>0?[0,0.4,0.7,1].map(function(f){return f*p.dieselCap}):[0];
+  var INF=1e18, V=[], choice=[];
+  for(var t=0;t<=T;t++){V.push(new Array(N).fill(INF));choice.push(new Array(N).fill(null))}
+  var startIdx=snap(p.soc0);
+  for(i=0;i<N;i++) V[T][i]=(Math.abs(i-startIdx)<=1)?0:INF; // 終端 SOC 回到起點附近
+  for(t=T-1;t>=0;t--){
+    for(i=0;i<N;i++){
+      var best=INF,bestCh=null;
+      // 決策 = 下一時刻 SOC 格點 ni，儲能功率由 SOC 差反解（無吸附誤差、不憑空生滅能量；
+      // 粗格點是細格點子集，故加密離散化成本單調不增）
+      for(var ni=0;ni<N;ni++)for(var d=0;d<dieActs.length;d++){
+        if(V[t+1][ni]>=INF/2)continue;
+        var delta=socs[ni]-socs[i];
+        var pb=delta>0?-delta*p.batCap/ETA_C:-delta*p.batCap*ETA_D;
+        if(Math.abs(pb)>p.batPow+1e-9)continue;
+        var pd=dieActs[d];
+        // 功率平衡: 市電 = 負載 - 光電 - 柴油 - 儲能(放正充負)
+        var grid=load[t]-pv[t]-pd-pb, unserved=0, curtail=0;
+        if(p.island){
+          if(grid>0){unserved=grid;grid=0} else {curtail=-grid;grid=0}
+        }else{
+          if(grid>p.gridCap||grid<-p.gridCap)continue;
+        }
+        var cost=dieselFuelCost(pd,p.dieselCap,p.dieselCost)
+          +(grid>0?grid*gridPrice(t):grid*EXPORT_PRICE)
+          +Math.abs(pb)*DEG_COST+unserved*UNSERVED_PENALTY;
+        var tot=cost+V[t+1][ni];
+        if(tot<best){best=tot;bestCh={pb:pb,pd:pd,grid:grid,ni:ni,cost:cost,unserved:unserved,curtail:curtail}}
+      }
+      V[t][i]=best; choice[t][i]=bestCh;
+    }
+  }
+  if(V[0][startIdx]>=INF/2)return {feasible:false,cost:Infinity,plan:[],pv:pv,load:load};
+  var plan=[], idx=startIdx, agg={gridIn:0,export:0,diesel:0,unserved:0,curtail:0,pvUsed:0};
+  for(t=0;t<T;t++){
+    var ch=choice[t][idx];
+    plan.push({t:t,pv:pv[t],load:load[t],pb:ch.pb,pd:ch.pd,grid:ch.grid,soc:socs[idx],socNext:socs[ch.ni],
+      price:gridPrice(t),cost:ch.cost,unserved:ch.unserved,curtail:ch.curtail});
+    if(ch.grid>0)agg.gridIn+=ch.grid;else agg.export+=-ch.grid;
+    agg.diesel+=ch.pd;agg.unserved+=ch.unserved;agg.curtail+=ch.curtail;
+    agg.pvUsed+=Math.max(0,pv[t]-ch.curtail-(ch.grid<0?-ch.grid:0));
+    idx=ch.ni;
+  }
+  var pvTot=pv.reduce(function(s,v){return s+v},0);
+  return {feasible:true,cost:V[0][startIdx],plan:plan,pv:pv,load:load,agg:agg,
+    selfUse:pvTot>0?clamp(agg.pvUsed/pvTot,0,1):0,socEnd:socs[idx]};
+}
+function readParams(island){
+  return {pvCap:+$("pvCap").value,loadPeak:+$("loadPeak").value,batCap:+$("batCap").value,
+    batPow:+$("batPow").value,dieselCap:+$("dieselCap").value,dieselCost:+$("dieselCost").value,
+    gridCap:+$("gridCap").value,soc0:+$("soc0").value/100,weather:$("weather").value,
+    socSteps:+$("socSteps").value,island:!!island};
+}
+var last=null;
+function draw(res){
+  var c=$("chart"),ctx=null;try{ctx=c.getContext&&c.getContext("2d")}catch(e){}
+  if(!ctx)return; var W=c.width,H=c.height;ctx.clearRect(0,0,W,H);
+  var maxV=10;res.plan.forEach(function(r){maxV=Math.max(maxV,r.pv,r.load,Math.abs(r.grid),r.pd,Math.abs(r.pb))});
+  var pad=34,bw=(W-pad*2)/24,zeroY=H*0.62,scale=(H*0.52)/maxV;
+  ctx.strokeStyle="#2a5a76";ctx.beginPath();ctx.moveTo(pad,zeroY);ctx.lineTo(W-pad,zeroY);ctx.stroke();
+  ctx.fillStyle="#9fc3d4";ctx.font="11px sans-serif";
+  for(var t=0;t<24;t+=3)ctx.fillText(t+"h",pad+t*bw, H-8);
+  function bars(key,color,off){ctx.fillStyle=color;res.plan.forEach(function(r,t){
+    var v=r[key],h=v*scale;ctx.fillRect(pad+t*bw+off,zeroY-Math.max(h,0),bw/5,Math.abs(h)||1)})}
+  bars("pv","#ffd166",0);bars("load","#ff7b7b",bw/5);bars("grid","#4cc9f0",2*bw/5);
+  bars("pd","#f4845f",3*bw/5);bars("pb","#80ed99",4*bw/5);
+  ctx.strokeStyle="#c77dff";ctx.lineWidth=2;ctx.beginPath();
+  res.plan.forEach(function(r,t){var x=pad+(t+.5)*bw,y=H*0.92-r.soc*H*0.82;t?ctx.lineTo(x,y):ctx.moveTo(x,y)});
+  ctx.stroke();ctx.lineWidth=1;
+}
+function run(island){
+  var p=readParams(island),res=scheduleDP(p);last=res;
+  $("modeBadge").textContent=island?"🏝️ 孤島模式（市電=0）":"併網模式";
+  if(!res.feasible){$("insight").textContent="⚠️ 無可行調度：請放大聯絡線／柴油／儲能容量，或放寬參數。";return res}
+  $("sCost").textContent=Math.round(res.cost).toLocaleString();
+  $("sGrid").textContent=res.agg.gridIn.toFixed(0);$("sExport").textContent=res.agg.export.toFixed(0);
+  $("sDiesel").textContent=res.agg.diesel.toFixed(0);
+  $("sSelf").textContent=(res.selfUse*100).toFixed(0)+"%";
+  $("sUnserved").textContent=res.agg.unserved.toFixed(1);
+  var tb=$("planTable").querySelector("tbody");tb.innerHTML="";
+  res.plan.forEach(function(r){var tr=document.createElement("tr");
+    tr.innerHTML="<td>"+r.t+":00</td><td>"+r.pv.toFixed(0)+"</td><td>"+r.load.toFixed(0)+"</td><td>"+r.pb.toFixed(0)+"</td><td>"+r.pd.toFixed(0)+"</td><td>"+r.grid.toFixed(0)+"</td><td>"+(r.soc*100).toFixed(0)+"</td><td>"+r.price.toFixed(1)+"</td><td>"+r.cost.toFixed(0)+"</td>";
+    tb.appendChild(tr)});
+  $("insight").textContent=island
+    ?("孤島結果：未供電 "+res.agg.unserved.toFixed(1)+" kWh、棄光 "+res.agg.curtail.toFixed(1)+" kWh。柴油與儲能撐不住尖峰時 DP 會選擇卸載（罰金 "+UNSERVED_PENALTY+" 元/kWh 示意）——加大儲能或柴油容量可觀察未供電量下降。")
+    :"併網結果：DP 在離峰（1.8 元）充電、尖峰（6.5 元）放電套利，並在光電過剩時優先充電而非低價售電（2 元）。柴油僅在購電價高於其邊際成本時啟動。試著把 SOC 格數改為 41 觀察成本微降（離散化誤差變小）。";
+  draw(res);return res;
+}
+$("runBtn").addEventListener("click",function(){run(false)});
+$("islandBtn").addEventListener("click",function(){run(true)});
+run(false);
+window.__app={pvProfile:pvProfile,loadProfile:loadProfile,gridPrice:gridPrice,socNext:socNext,
+  dieselFuelCost:dieselFuelCost,scheduleDP:scheduleDP,readParams:readParams,run:run,
+  getLast:function(){return last},EXPORT_PRICE:EXPORT_PRICE};
+</script></body></html>
